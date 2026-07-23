@@ -1,0 +1,10 @@
+# Builds EIF images without Nitro hardware. nitro-cli only needs special
+# hardware to *run* enclaves; building works anywhere. The host docker socket
+# is mounted at runtime so nitro-cli can read the enclave image.
+FROM amazonlinux:2023
+
+RUN dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel docker && dnf clean all
+
+WORKDIR /build
+
+ENTRYPOINT ["nitro-cli"]

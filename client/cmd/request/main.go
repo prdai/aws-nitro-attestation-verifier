@@ -30,21 +30,29 @@ func main() {
 	timeout := flag.Duration("timeout", 10*time.Second, "request timeout")
 	rootCertPath := flag.String("root-cert", os.Getenv("AWS_NITRO_ROOT_CERT"), "AWS Nitro Enclaves root certificate PEM path; defaults to AWS_NITRO_ROOT_CERT")
 	nonceValue := flag.String("nonce", "", "base64url nonce to request and verify; generated when empty")
+	insecureSkipSignature := flag.Bool("insecure-skip-signature", false, "skip certificate chain and COSE signature verification; only for local mock NSM devices such as QEMU virtio-nsm")
 	flag.Parse()
 
 	if *target == "" {
 		fmt.Fprintln(os.Stderr, "missing EC2 attestation relay URL: pass -url or set EC2_ATTESTATION_URL")
 		os.Exit(1)
 	}
-	if *rootCertPath == "" {
+	if *rootCertPath == "" && !*insecureSkipSignature {
 		fmt.Fprintln(os.Stderr, "missing AWS Nitro root certificate: pass -root-cert or set AWS_NITRO_ROOT_CERT")
 		os.Exit(1)
 	}
 
-	rootCert, err := os.ReadFile(*rootCertPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "read root certificate: %v\n", err)
-		os.Exit(1)
+	var rootCert []byte
+	if *rootCertPath != "" {
+		var err error
+		rootCert, err = os.ReadFile(*rootCertPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read root certificate: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if *insecureSkipSignature {
+		fmt.Fprintln(os.Stderr, "WARNING: -insecure-skip-signature is set; the attestation document signature and certificate chain are NOT verified")
 	}
 
 	nonce, err := nonceFromFlag(*nonceValue)
@@ -114,15 +122,20 @@ func main() {
 	}
 
 	result, err := attestation.Verify(rawDoc, attestation.Expected{
-		RootCertificatePEM: rootCert,
-		Nonce:              nonce,
+		RootCertificatePEM:    rootCert,
+		Nonce:                 nonce,
+		InsecureSkipSignature: *insecureSkipSignature,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "verify attestation document: %v\n", err)
 		os.Exit(1)
 	}
 
-	fmt.Println("verification: ok")
+	if *insecureSkipSignature {
+		fmt.Println("verification: ok (INSECURE: signature and certificate chain not verified)")
+	} else {
+		fmt.Println("verification: ok")
+	}
 	fmt.Printf("module_id: %s\n", result.ModuleID)
 	fmt.Printf("digest: %s\n", result.Digest)
 	fmt.Printf("timestamp: %s\n", result.Timestamp.Format(time.RFC3339))

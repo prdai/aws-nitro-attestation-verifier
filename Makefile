@@ -14,6 +14,7 @@ NITRO_CLI_ARTIFACTS ?= /tmp/nitro-cli-artifacts
 HTTP_ADDR ?= :8080
 EC2_DEPLOY_MODE ?= git
 
+.PHONY: local-nitro-cli-image local-runtime-image local-eif-build local-enclave-run local-server-run local-client-run
 .PHONY: hooks-install go-fmt go-fmt-check go-lint go-check nitro-root-cert ec2-server-run enclave-docker-build enclave-eif-build enclave-run enclave-stop enclave-describe ec2-app-deploy ec2-app-sync-deploy infra-init infra-fmt infra-fmt-check infra-validate infra-check infra-plan infra-deploy infra-destroy infra-state infra-urls infra-ssh
 
 hooks-install:
@@ -67,6 +68,48 @@ enclave-stop:
 
 enclave-describe:
 	nitro-cli describe-enclaves
+
+# --- Local QEMU runtime (no Nitro hardware required) ---
+# See local/README.md. EIF build runs nitro-cli in Docker; the enclave runs
+# under QEMU's nitro-enclave machine type with a mock NSM device.
+LOCAL_RUN_DIR ?= local/.run
+LOCAL_EIF ?= $(LOCAL_RUN_DIR)/enclave.eif
+
+local-nitro-cli-image:
+	docker build -f local/Dockerfile.nitro-cli -t nitro-cli-local local
+
+local-runtime-image:
+	docker build -f local/Dockerfile.qemu -t nitro-qemu-local .
+
+local-eif-build: enclave-docker-build local-nitro-cli-image
+	mkdir -p $(LOCAL_RUN_DIR)
+	docker run --rm \
+		-v /var/run/docker.sock:/var/run/docker.sock \
+		-v $(PWD)/$(LOCAL_RUN_DIR):/build/out \
+		nitro-cli-local build-enclave --docker-uri $(ENCLAVE_IMAGE) --output-file out/enclave.eif
+
+# seccomp=unconfined is required because Docker's default profile denies
+# AF_VSOCK sockets, which both vhost-device-vsock (forward-cid) and the
+# heartbeat listener need.
+local-enclave-run: local-runtime-image
+	@test -e /sys/module/vsock_loopback || { echo "vsock_loopback kernel module missing: run 'sudo modprobe vsock_loopback'"; exit 1; }
+	docker run --rm -it \
+		$$( [ -c /dev/kvm ] && echo --device /dev/kvm ) \
+		--device /dev/vsock \
+		--security-opt seccomp=unconfined \
+		-v $(PWD)/$(LOCAL_RUN_DIR):/vsock \
+		-v $(PWD)/$(LOCAL_EIF):/eif/enclave.eif:ro \
+		-e GUEST_CID=$(ENCLAVE_CID) \
+		-e ENCLAVE_PORT=$(ENCLAVE_PORT) \
+		nitro-qemu-local
+
+# The enclave's vsock port is forwarded to the host loopback (CID 1), so the
+# relay uses its normal AF_VSOCK dialer with ENCLAVE_CID=1.
+local-server-run:
+	cd ec2 && ENCLAVE_CID=1 ENCLAVE_PORT=$(ENCLAVE_PORT) ENCLAVE_DIAL_DELAY_MS=2000 HTTP_ADDR=$(HTTP_ADDR) go run ./cmd/server
+
+local-client-run:
+	cd client && go run ./cmd/request -url http://localhost:8080/attestation -insecure-skip-signature
 
 ec2-app-deploy:
 	EC2_DEPLOY_MODE=$(EC2_DEPLOY_MODE) scripts/ec2-app-deploy.sh

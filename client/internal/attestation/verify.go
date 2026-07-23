@@ -31,6 +31,13 @@ type Expected struct {
 	UserData           []byte
 	PCRs               map[uint64][]byte
 	Now                time.Time
+
+	// InsecureSkipSignature disables certificate chain and COSE signature
+	// verification. It exists only for local development against mock NSM
+	// devices such as QEMU virtio-nsm, which return zero-byte placeholder
+	// certificates and signatures that can never validate. Documents
+	// accepted in this mode prove nothing about the remote environment.
+	InsecureSkipSignature bool
 }
 
 type Result struct {
@@ -66,7 +73,7 @@ type attestationDocument struct {
 }
 
 func Verify(raw []byte, expected Expected) (*Result, error) {
-	if len(expected.RootCertificatePEM) == 0 {
+	if len(expected.RootCertificatePEM) == 0 && !expected.InsecureSkipSignature {
 		return nil, errors.New("root certificate is required")
 	}
 
@@ -83,12 +90,19 @@ func Verify(raw []byte, expected Expected) (*Result, error) {
 		return nil, errors.New("attestation document does not contain signing certificate")
 	}
 
-	cert, chain, rootFingerprint, err := verifyCertificateChain(doc, expected)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyCOSESignature(msg, cert); err != nil {
-		return nil, err
+	var (
+		cert            *x509.Certificate
+		chain           []*x509.Certificate
+		rootFingerprint string
+	)
+	if !expected.InsecureSkipSignature {
+		cert, chain, rootFingerprint, err = verifyCertificateChain(doc, expected)
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyCOSESignature(msg, cert); err != nil {
+			return nil, err
+		}
 	}
 	if err := verifyExpectedFields(doc, expected); err != nil {
 		return nil, err

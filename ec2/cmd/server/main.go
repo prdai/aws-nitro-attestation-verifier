@@ -60,6 +60,20 @@ func main() {
 		enclavePort: envUint32("ENCLAVE_PORT", defaultEnclavePort),
 		dialContext: dialEnclave,
 	}
+	// Local QEMU runtime workaround: vhost-device-vsock's forward-listen
+	// drops bytes written before the guest side of the forwarded connection
+	// is fully established. A short pause after dialing avoids the race.
+	// Unset (zero) on real Nitro hardware.
+	if delay := envUint32("ENCLAVE_DIAL_DELAY_MS", 0); delay > 0 {
+		inner := provider.dialContext
+		provider.dialContext = func(ctx context.Context, cid, port uint32) (net.Conn, error) {
+			conn, err := inner(ctx, cid, port)
+			if err == nil {
+				time.Sleep(time.Duration(delay) * time.Millisecond)
+			}
+			return conn, err
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)

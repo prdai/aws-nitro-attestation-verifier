@@ -1,0 +1,22 @@
+# Local enclave runtime: QEMU's nitro-enclave machine type (QEMU >= 9.1)
+# boots an EIF directly and emulates the NSM device via virtio-nsm. The
+# mock NSM returns real PCR values and the client nonce, but zero-byte
+# placeholder certificates and signatures - hence the client's
+# -insecure-skip-signature flag for local runs.
+#
+# The machine type requires an external vhost-user-vsock backend, so this
+# image bundles rust-vmm's vhost-device-vsock daemon next to QEMU.
+FROM rust:1 AS vhost-build
+
+RUN cargo install --git https://github.com/rust-vmm/vhost-device vhost-device-vsock --locked
+
+# Arch's qemu-base is compiled with the nitro-enclave machine type enabled;
+# Alpine's build omits it.
+FROM archlinux:latest
+
+RUN pacman -Sy --noconfirm qemu-base socat && pacman -Scc --noconfirm
+
+COPY --from=vhost-build /usr/local/cargo/bin/vhost-device-vsock /usr/local/bin/vhost-device-vsock
+COPY local/runtime-entrypoint.sh /usr/local/bin/runtime-entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/runtime-entrypoint.sh"]
